@@ -106,7 +106,7 @@ def resolve_password(source: dict[str, Any]) -> str:
 
 
 def build_output(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Create a safe JSON summary for each source."""
+    """Create a safe JSON summary for each source without exposing host/credentials."""
 
     output: list[dict[str, Any]] = []
     for source in sources:
@@ -114,11 +114,9 @@ def build_output(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
             {
                 "id": source.get("id", ""),
                 "engine": source.get("engine", ""),
-                "host": source.get("host", ""),
-                "port": source.get("port", ""),
                 "database": source.get("database", ""),
-                "username": source.get("username", ""),
                 "password_env": source.get("password_env", ""),
+                "has_inline_password": bool(source.get("password")),
                 "connection_timeout": source.get("connection_timeout"),
                 "readonly": source.get("readonly", True),
             }

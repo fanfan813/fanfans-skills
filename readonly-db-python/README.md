@@ -27,7 +27,7 @@
 1. **环境准备**：Python 3.8+
 2. **安装依赖**：根据您的数据库类型安装对应的 Python 驱动：
    ```bash
-   pip install mysql-connector-python psycopg2-binary
+   pip install PyMySQL psycopg
    ```
 3. **配置数据库**：根据 `dbhub.properties.example` 创建 `dbhub.properties`：
    ```properties

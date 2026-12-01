@@ -8,6 +8,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 
 FORBIDDEN_KEYWORDS = {
@@ -93,6 +94,24 @@ def has_multiple_statements(original_sql: str) -> bool:
     return len(parts) > 1
 
 
+def strip_string_literals(sql: str) -> str:
+    """Replace single-quoted string literals with placeholders before keyword scan."""
+
+    return re.sub(r"'(?:''|\\'|[^'])*'", "''", sql)
+
+
+def is_safe_show_create(normalized: str) -> bool:
+    """Allow `SHOW CREATE TABLE <name>` and `SHOW CREATE VIEW <name>`."""
+
+    return bool(
+        re.match(
+            r"^show\s+create\s+(?:table|view)\s+[`\"a-zA-Z0-9_.]+$",
+            normalized,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
 def validate_sql(sql: str) -> ValidationResult:
     """Validate that SQL is read-only."""
 
@@ -112,12 +131,15 @@ def validate_sql(sql: str) -> ValidationResult:
             normalized,
         )
 
-    lower_sql = f" {normalized.lower()} "
-    for keyword in FORBIDDEN_KEYWORDS:
-        if re.search(rf"\b{re.escape(keyword)}\b", lower_sql):
+    if is_safe_show_create(normalized):
+        return ValidationResult(True, "SQL is read-only.", normalized)
+
+    scrubbed_sql = f" {strip_string_literals(normalized).lower()} "
+    for forbidden in FORBIDDEN_KEYWORDS:
+        if re.search(rf"\b{re.escape(forbidden)}\b", scrubbed_sql):
             return ValidationResult(
                 False,
-                f"Forbidden keyword detected: {keyword}.",
+                f"Forbidden keyword detected: {forbidden}.",
                 normalized,
             )
 
@@ -128,7 +150,12 @@ def build_parser() -> argparse.ArgumentParser:
     """Create the CLI parser."""
 
     parser = argparse.ArgumentParser(description="Validate read-only SQL.")
-    parser.add_argument("--sql", required=True, help="SQL text to validate")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--sql", help="SQL text to validate")
+    group.add_argument(
+        "--sql-file",
+        help="Path to a JSON file containing a list of SQL strings or {name, sql} objects",
+    )
     parser.add_argument(
         "--format",
         choices=("text", "json"),
@@ -138,10 +165,56 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def validate_sql_file(path: Path) -> list[dict[str, object]]:
+    """Validate every query entry in a JSON batch file."""
+
+    raw_data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw_data, list) or not raw_data:
+        raise ValueError("--sql-file must contain a non-empty JSON list.")
+
+    results: list[dict[str, object]] = []
+    for index, item in enumerate(raw_data):
+        if isinstance(item, str):
+            name = f"q{index + 1}"
+            sql = item
+        elif isinstance(item, dict) and isinstance(item.get("sql"), str):
+            name = str(item.get("name") or f"q{index + 1}")
+            sql = item["sql"]
+        else:
+            raise ValueError(
+                f"Invalid query entry at index {index}: expected string or {{name, sql}}."
+            )
+        checked = validate_sql(sql)
+        results.append(
+            {
+                "name": name,
+                "ok": checked.ok,
+                "reason": checked.reason,
+                "normalized_sql": checked.normalized_sql,
+            }
+        )
+    return results
+
+
 def main() -> int:
     """CLI entry point."""
 
     args = build_parser().parse_args()
+    if args.sql_file:
+        try:
+            items = validate_sql_file(Path(args.sql_file))
+        except Exception as exc:  # noqa: BLE001
+            print(json.dumps({"ok": False, "reason": str(exc)}, ensure_ascii=False))
+            return 1
+        all_ok = all(bool(item["ok"]) for item in items)
+        if args.format == "json":
+            print(json.dumps({"ok": all_ok, "results": items}, ensure_ascii=False))
+        else:
+            for item in items:
+                status = "OK" if item["ok"] else "BLOCKED"
+                print(f"[{item['name']}] {status}: {item['reason']}")
+        return 0 if all_ok else 1
+
     result = validate_sql(args.sql)
 
     if args.format == "json":
